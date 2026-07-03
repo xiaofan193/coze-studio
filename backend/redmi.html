@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Coze Backend 架构与执行流程说明</title>
+    <style>
+        body {
+            margin: 0;
+            background: #f6f8fb;
+            color: #1f2937;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            line-height: 1.7;
+        }
+
+        main {
+            max-width: 1080px;
+            margin: 0 auto;
+            padding: 40px 24px 64px;
+        }
+
+        header {
+            margin-bottom: 32px;
+            padding: 32px;
+            border-radius: 20px;
+            background: linear-gradient(135deg, #111827, #2563eb);
+            color: #ffffff;
+            box-shadow: 0 16px 40px rgba(37, 99, 235, 0.18);
+        }
+
+        h1 {
+            margin: 0 0 12px;
+            font-size: 32px;
+            line-height: 1.25;
+        }
+
+        header p {
+            margin: 0;
+            color: #dbeafe;
+            font-size: 16px;
+        }
+
+        section {
+            margin-top: 24px;
+            padding: 28px;
+            border: 1px solid #e5e7eb;
+            border-radius: 18px;
+            background: #ffffff;
+            box-shadow: 0 10px 28px rgba(15, 23, 42, 0.05);
+        }
+
+        h2 {
+            margin: 0 0 16px;
+            color: #111827;
+            font-size: 22px;
+        }
+
+        h3 {
+            margin: 22px 0 10px;
+            color: #1d4ed8;
+            font-size: 18px;
+        }
+
+        ul, ol {
+            margin: 0;
+            padding-left: 22px;
+        }
+
+        li + li {
+            margin-top: 8px;
+        }
+
+        code {
+            padding: 2px 6px;
+            border-radius: 6px;
+            background: #eef2ff;
+            color: #3730a3;
+            font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+            font-size: 0.94em;
+        }
+
+        pre {
+            overflow-x: auto;
+            padding: 18px;
+            border-radius: 14px;
+            background: #0f172a;
+            color: #e5e7eb;
+            line-height: 1.55;
+        }
+
+        pre code {
+            padding: 0;
+            background: transparent;
+            color: inherit;
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            gap: 16px;
+        }
+
+        .card {
+            padding: 18px;
+            border: 1px solid #dbeafe;
+            border-radius: 14px;
+            background: #f8fbff;
+        }
+
+        .card strong {
+            display: block;
+            margin-bottom: 8px;
+            color: #1e40af;
+        }
+
+        .note {
+            border-left: 4px solid #2563eb;
+            background: #eff6ff;
+        }
+    </style>
+</head>
+<body>
+<main>
+    <header>
+        <h1>Coze Backend 架构与执行流程说明</h1>
+        <p>基于当前 backend 项目结构梳理，覆盖启动流程、分层架构、HTTP 请求链路和 Workflow 核心模块。</p>
+    </header>
+
+    <section>
+        <h2>项目概览</h2>
+        <ul>
+            <li>当前项目是 <code>Coze Backend API</code> 的 Go 后端，HTTP 框架使用 CloudWeGo Hertz。</li>
+            <li>服务启动入口位于 <code>main.go</code>，核心应用初始化入口位于 <code>application/application.go</code>。</li>
+            <li>整体采用分层架构：接入层、应用编排层、领域层、基础设施层、跨领域门面层和公共工具层。</li>
+            <li>路由主要由 IDL/Hertz 生成，注册入口是 <code>api/router/register.go</code>，具体业务路由集中在 <code>api/router/coze/api.go</code>。</li>
+        </ul>
+    </section>
+
+    <section>
+        <h2>目录分层</h2>
+        <div class="grid">
+            <div class="card">
+                <strong><code>api/</code></strong>
+                HTTP 接入层，包含 handler、middleware、router、model。负责参数绑定、校验、鉴权接入和响应输出。
+            </div>
+            <div class="card">
+                <strong><code>application/</code></strong>
+                应用服务层，按业务用例编排领域服务，例如 workflow、plugin、knowledge、conversation、app 等。
+            </div>
+            <div class="card">
+                <strong><code>domain/</code></strong>
+                领域层，承载核心业务规则、领域实体、领域服务和仓储接口/实现。
+            </div>
+            <div class="card">
+                <strong><code>infra/</code></strong>
+                基础设施适配层，封装 MySQL/GORM、Redis、ES、对象存储、事件总线、LLM、embedding、coderunner 等外部依赖。
+            </div>
+            <div class="card">
+                <strong><code>crossdomain/</code></strong>
+                跨领域调用门面，通过默认服务注册降低不同业务域之间的直接耦合。
+            </div>
+            <div class="card">
+                <strong><code>pkg/</code> / <code>bizpkg/</code></strong>
+                通用工具和业务公共包，例如日志、错误、SSE、上下文缓存、语言工具和 LLM 包装能力。
+            </div>
+            <div class="card">
+                <strong><code>conf/</code></strong>
+                静态配置模板，包括模型、插件、prompt、workflow 等配置。</div>
+        </div>
+    </section>
+
+    <section>
+        <h2>启动流程</h2>
+        <ol>
+            <li><code>main.go</code> 创建根 <code>context</code>。</li>
+            <li>调用 <code>setCrashOutput()</code>，将崩溃输出写入 <code>crash.log</code>。</li>
+            <li>调用 <code>loadEnv()</code>，根据 <code>APP_ENV</code> 加载 <code>.env</code> 或 <code>.env.${APP_ENV}</code>。</li>
+            <li>调用 <code>setLogLevel()</code>，根据 <code>LOG_LEVEL</code> 设置日志级别。</li>
+            <li>调用 <code>application.Init(ctx)</code> 初始化基础设施、应用服务、领域服务和跨领域门面。</li>
+            <li>调用 <code>startHttpServer()</code> 创建 Hertz Server，挂载中间件和路由后执行 <code>s.Spin()</code>。</li>
+        </ol>
+    </section>
+
+    <section>
+        <h2>应用初始化链路</h2>
+        <h3>基础设施初始化</h3>
+        <ul>
+            <li><code>appinfra.Init</code> 初始化 OSS、MySQL、Redis、ID 生成器、动态配置、ES、ImageX、事件总线等。</li>
+            <li>随后初始化 Reranker、messages-to-query、NL2SQL、CodeRunner、OCR 和 Workflow 内置模型。</li>
+            <li>这些依赖被封装进 <code>AppDependencies</code>，供各 application service 组装使用。</li>
+        </ul>
+
+        <h3>服务初始化</h3>
+        <ul>
+            <li><code>basic services</code>：初始化 user、upload、permission、connector、template 等基础服务。</li>
+            <li><code>primary services</code>：初始化 plugin、memory、knowledge、workflow、shortcut 等核心服务。</li>
+            <li><code>complex services</code>：初始化 singleagent、app、search、conversation 等依赖多个核心服务的复杂服务。</li>
+            <li>最后通过 <code>crossdomain.SetDefaultSVC</code> 注册跨领域默认服务，例如 workflow、plugin、knowledge、conversation、permission 等。</li>
+        </ul>
+    </section>
+
+    <section>
+        <h2>HTTP 请求执行流程</h2>
+        <ol>
+            <li>请求进入 Hertz Server。</li>
+            <li>依次经过全局中间件：<code>ContextCacheMW</code>、<code>RequestInspectorMW</code>、<code>SetHostMW</code>、<code>SetLogIDMW</code>、CORS、<code>AccessLogMW</code>、<code>OpenapiAuthMW</code>、<code>SessionAuthMW</code>、<code>I18nMW</code>。</li>
+            <li>路由由 <code>router.GeneratedRegister</code> 注册，内部调用 <code>coze.Register</code> 和静态资源注册。</li>
+            <li>业务 handler 使用 <code>BindAndValidate</code> 绑定并校验请求参数。</li>
+            <li>handler 调用对应的 application service，例如 <code>appworkflow.SVC.SaveWorkflow</code>。</li>
+            <li>application service 编排 domain service、crossdomain service 和 infra repository。</li>
+            <li>领域层完成核心业务规则处理，基础设施层负责数据库、缓存、对象存储、模型、事件总线等外部交互。</li>
+            <li>handler 统一返回 JSON、SSE 或错误响应。</li>
+        </ol>
+
+        <pre><code>HTTP Request
+  -&gt; Hertz Server
+  -&gt; Global Middlewares
+  -&gt; Generated Router
+  -&gt; api/handler
+  -&gt; application service
+  -&gt; domain service
+  -&gt; repository / infra / external service
+  -&gt; JSON or SSE Response</code></pre>
+    </section>
+
+    <section>
+        <h2>Workflow 典型链路</h2>
+        <ul>
+            <li>Workflow 路由集中在 <code>/api/workflow_api</code>，包含 create、save、test_run、publish、workflow_detail 等接口。</li>
+            <li>以创建流程为例：<code>api/handler/coze/workflow_service.go</code> 中的 <code>CreateWorkflow</code> 绑定请求后调用 <code>appworkflow.SVC.CreateWorkflow</code>。</li>
+            <li><code>application/workflow</code> 的 <code>ApplicationService</code> 持有 <code>DomainSVC</code>、<code>ImageX</code>、<code>TosClient</code> 和 <code>IDGenerator</code>。</li>
+            <li>Workflow 初始化时会注册所有节点适配器，读取 <code>resources/conf/workflow/config.yaml</code>，创建 workflow repository，并设置 domain repository。</li>
+            <li>领域服务位于 <code>domain/workflow/service</code>，仓储实现位于 <code>domain/workflow/internal/repo</code>。</li>
+            <li>执行引擎主要分布在 <code>domain/workflow/internal/compose</code>、<code>domain/workflow/internal/execute</code>、<code>domain/workflow/internal/nodes</code>。</li>
+        </ul>
+
+        <pre><code>/api/workflow_api/save
+  -&gt; api/handler/coze.SaveWorkflow
+  -&gt; application/workflow.SVC.SaveWorkflow
+  -&gt; domain/workflow.Service
+  -&gt; workflow repository
+  -&gt; MySQL / Redis / OSS / EventBus</code></pre>
+    </section>
+
+    <section>
+        <h2>架构特点</h2>
+        <ul>
+            <li>分层边界较清晰，HTTP 细节主要停留在 <code>api</code> 层，业务编排集中在 <code>application</code> 层，领域规则沉淀在 <code>domain</code> 层。</li>
+            <li>服务初始化以组件注入为主，同时存在全局单例入口，例如 <code>application/workflow.SVC</code> 和 <code>crossdomain.SetDefaultSVC</code>。</li>
+            <li>路由和 API model 多为生成代码，业务修改时应优先查看 <code>application/*</code> 和 <code>domain/*</code>，谨慎直接修改生成文件。</li>
+            <li>Workflow 是当前项目中最复杂的核心模块，覆盖画布 schema、节点适配、图编排、流式执行、中断、checkpoint、插件、知识库和 LLM 集成。</li>
+        </ul>
+    </section>
+
+    <section class="note">
+        <h2>阅读建议</h2>
+        <ul>
+            <li>想理解服务启动：从 <code>main.go</code>、<code>application/application.go</code>、<code>application/base/appinfra/app_infra.go</code> 开始。</li>
+            <li>想理解接口调用：从 <code>api/router/coze/api.go</code> 找路由，再跳到 <code>api/handler/coze/*</code>。</li>
+            <li>想修改业务逻辑：优先定位对应 <code>application</code> 服务，再深入 <code>domain</code> 服务和 repository。</li>
+            <li>想理解工作流执行：重点阅读 <code>application/workflow</code> 和 <code>domain/workflow/internal</code>。</li>
+        </ul>
+    </section>
+</main>
+</body>
+</html>
